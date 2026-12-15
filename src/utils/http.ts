@@ -1,5 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { log } from "./logger.ts";
+import { randomUUID } from "node:crypto";
+import { log, nextSourceRequestNumber } from "./logger.ts";
+import { inspectHttpResponse } from "./http-diagnostics.ts";
 
 export const SOURCE_HTTP_POLICY = {
   attempts: 4,
@@ -91,8 +93,8 @@ export class SourceHttpClient {
   }
 
   private now() { return (this.options.now ?? Date.now)(); }
-  private event(event: string, fields: Record<string, unknown>) {
-    (this.options.event ?? log)("warn", event, fields);
+  private event(event: string, fields: Record<string, unknown>, level: "info" | "warn" | "error" = "warn") {
+    (this.options.event ?? log)(level, event, fields);
   }
   private checkDeadline(signal?: AbortSignal) {
     if (signal?.aborted) throw new SourceHttpError("Source request deadline exceeded");
@@ -120,7 +122,7 @@ export class SourceHttpClient {
   }
 
   private async retry(host: string, attempt: number, status: number | undefined,
-                      header: string | null, signal?: AbortSignal) {
+                      header: string | null, signal?: AbortSignal, details: Record<string, unknown> = {}) {
     const p = SOURCE_HTTP_POLICY;
     const serverDelay = retryAfterMs(header, this.now());
     const base = (status === 429 ? p.rateLimitBaseMs : p.baseDelayMs) * 2 ** attempt;
@@ -134,14 +136,14 @@ export class SourceHttpClient {
       const fallback = status === 429 && (final || tooLong) ? p.exhaustedCooldownMs : 0;
       const until = this.remember(host, Math.max(delay, fallback));
       if (final || tooLong) {
-        this.event("source_http_deferred", { host, status, attempt: attempt + 1, retryAt: new Date(until).toISOString() });
+        this.event("source_http_deferred", { ...details, host, status, attempt: attempt + 1, retryAt: new Date(until).toISOString() });
         throw new SourceCooldownError(until, status);
       }
     }
     this.checkDeadline(signal);
     if (final || tooLong)
       throw new SourceHttpError(status === undefined ? "Source network request failed" : "Source HTTP " + status, status);
-    this.event("source_http_retry", { host, status: status ?? "network", attempt: attempt + 1, delayMs: delay });
+    this.event("source_http_retry", { ...details, host, status: status ?? "network", attempt: attempt + 1, delayMs: delay });
     await this.wait(delay, signal);
   }
 
@@ -153,11 +155,16 @@ export class SourceHttpClient {
     const host = target.hostname.toLowerCase();
     const p = SOURCE_HTTP_POLICY;
     const request = this.options.request ?? fetch;
+    const requestId = randomUUID();
+    const method = jsonBody ? "POST" : "GET";
+    // Endpoint shape only: do not log URL paths, search payloads or query strings.
+    const endpoint = /\.myworkdayjobs\.com$/i.test(host)
+      ? (jsonBody ? "workday_search" : "workday_detail") : "source_read";
     for (let attempt = 0; attempt < p.attempts; attempt++) {
       this.checkDeadline(signal);
       const until = this.cooldown(host);
       if (until > this.now()) {
-        this.event("source_http_cooldown", { host, retryAt: new Date(until).toISOString() });
+        this.event("source_http_cooldown", { host, requestId, method, endpoint, retryAt: new Date(until).toISOString() });
         throw new SourceCooldownError(until);
       }
       await this.wait((this.nextRequestAt.get(host) ?? 0) - this.now(), signal);
@@ -165,6 +172,8 @@ export class SourceHttpClient {
       const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
       const gap = /\.myworkdayjobs\.com$/i.test(host) ? p.workdayHostGapMs : p.minHostGapMs;
       this.nextRequestAt.set(host, this.now() + gap);
+      const started = this.now();
+      const details = { requestId, method, endpoint, sourceRequestNumber: nextSourceRequestNumber() };
       let response: Response;
       try {
         response = await request(url, {
@@ -176,10 +185,24 @@ export class SourceHttpClient {
         });
       } catch (error) {
         this.checkDeadline(signal);
+        this.event("source_http_network_error", { ...details, host, attempt: attempt + 1, durationMs: this.now() - started,
+          errorType: error instanceof Error && ["AbortError", "TimeoutError", "TypeError"].includes(error.name) ? error.name : "unknown" });
         if (!isTransient(error)) throw new SourceHttpError("Source request failed");
-        await this.retry(host, attempt, undefined, null, signal);
+        await this.retry(host, attempt, undefined, null, signal, details);
         continue;
       }
+      const diagnostic = await inspectHttpResponse(response, accept === "application/json");
+      const status = response.status;
+      const header = response.headers.get("retry-after");
+      const evidence = { ...details, ...diagnostic, retryAfterMs: retryAfterMs(header, this.now()) };
+      this.event("source_http_response", { ...evidence, host, status, attempt: attempt + 1, durationMs: this.now() - started },
+        diagnostic.classification === "ok" ? "info" : "warn");
+      if (diagnostic.classification === "cloudflare_challenge" || diagnostic.classification === "suspected_cloudflare_challenge" || diagnostic.classification === "access_denied" && diagnostic.cfErrorType === "1020") {
+        const until = this.remember(host, Math.max(p.exhaustedCooldownMs, retryAfterMs(header, this.now()) ?? 0));
+        this.event("source_http_deferred", { ...evidence, host, status, attempt: attempt + 1, retryAt: new Date(until).toISOString() });
+        throw new SourceCooldownError(until, status);
+      }
+      if (diagnostic.classification === "unexpected_html") throw new SourceHttpError("Invalid source response body", status);
       if (response.status >= 300 && response.status < 400) {
         await response.body?.cancel().catch(() => {});
         throw new SourceHttpError("Source redirects are not allowed", response.status);
@@ -191,16 +214,15 @@ export class SourceHttpClient {
           if (error instanceof SourceHttpError) throw error;
           // Invalid JSON/schema is not a transient network error.
           if (!isTransient(error)) throw new SourceHttpError("Invalid source response body");
-          await this.retry(host, attempt, undefined, null, signal);
+          this.event("source_http_body_error", { ...details, host, status, attempt: attempt + 1 });
+          await this.retry(host, attempt, undefined, null, signal, details);
           continue;
         }
       }
-      const status = response.status;
-      const header = response.headers.get("retry-after");
-      await response.body?.cancel().catch(() => {});
+      // Error body was already bounded and cancelled by the diagnostic reader.
       if (!retryableStatus(status)) throw new SourceHttpError("Source HTTP " + status, status);
       // Record a returned Retry-After even if the parent deadline expired.
-      await this.retry(host, attempt, status, header, signal);
+      await this.retry(host, attempt, status, header, signal, evidence);
     }
     throw new SourceHttpError("Source retry limit reached");
   }
