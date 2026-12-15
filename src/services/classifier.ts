@@ -1,4 +1,4 @@
-import type { Job, JobCategory } from "../models/job.ts";
+import type { Job } from "../models/job.ts";
 
 const canada = /\b(canada|ontario|qu[eé]bec|british columbia|alberta|manitoba|saskatchewan|nova scotia|new brunswick|newfoundland(?: and labrador)?|prince edward island|northwest territories|nunavut|yukon)\b/i;
 const cities = /\b(toronto|waterloo|kitchener|ottawa|vancouver|montr[eé]al|calgary|edmonton|burnaby|markham|mississauga|victoria|halifax|winnipeg|saskatoon|regina|kanata|gatineau|qu[eé]bec city|laval|richmond hill|surrey|fredericton|oakville|burlington|kelowna|guelph)\b/i;
@@ -54,8 +54,8 @@ export function isCanadian(location: string): boolean {
 function experienceMinimums(description: string): number[] {
   return [...description.matchAll(/\b(\d+)(?:\s*(?:[-–—]|to|[àa])\s*\d+)?\s*\+?\s*(?:years?|yrs?|ans?|ann[eé]es?)\s*(?:['’]\s*|(?:of|d['’])\s*)?(?:[\p{L}-]+\s+){0,4}(?:experience|exp[eé]rience)\b/giu)].map(m => Number(m[1]));
 }
-export type MechanicalAssessment = "matched" | "not_candidate" | "location" | "seniority_or_employment" | "discipline_evidence" | "experience" | "early_career_evidence";
-export function assessMechanical(job: Job): MechanicalAssessment {
+type MechanicalAssessment = "matched" | "not_candidate" | "location" | "seniority_or_employment" | "discipline_evidence" | "experience" | "early_career_evidence";
+function assessMechanical(job: Job): MechanicalAssessment {
   if (!isMechanicalCandidate(job.title)) return "not_candidate";
   if (!job.locations.some(isCanadian)) return "location";
   if (hardExclusion.test(job.title) || levelTwo.test(job.title) || /\b(?:intermediate|s[eé]nior|talent pool|experienced|exp[eé]riment[eé]e?|confirm[eé]e?|technicien|technologist)\b/i.test(job.title) ||
@@ -110,12 +110,13 @@ export function assessSwe(job: Job): SweAssessment {
     ? "matched" : "early_career_evidence";
 }
 
-export function classifyJob(job: Job): JobCategory | undefined {
-  // Preserve mechanical classification and routing precedence.
+export function classifyJob(job: Job): "swe" | undefined {
+  // Retain the former discipline boundary as a negative guard so ambiguous
+  // mechanical postings never leak into the SWE feed.
   if (!job.locations.some(isCanadian) || hardExclusion.test(job.title) ||
       /\b(?:intern(?:ship)?|co[- ]?op|part[- ]?time|contract|temporary|freelance)\b/i.test(job.employmentType ?? "") ||
       /\b(?:part[- ]?time|contract|temporary)\b/i.test(job.title)) return undefined;
-  if (assessMechanical(job) === "matched") return "mechanical";
+  if (assessMechanical(job) === "matched") return undefined;
   return assessSwe(job) === "matched" ? "swe" : undefined;
 }
 export function eligible(job: Job): boolean { return classifyJob(job) !== undefined; }

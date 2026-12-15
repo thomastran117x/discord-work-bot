@@ -1,6 +1,6 @@
-import type { Job, JobSource, JobCategory } from "../models/job.ts";
+import type { Job, JobSource } from "../models/job.ts";
 import type { JobsRepository } from "../repositories/jobs.ts";
-import { classifyJob, assessMechanical, assessSwe } from "./classifier.ts";
+import { classifyJob, assessSwe } from "./classifier.ts";
 import { extractStartDate } from "./enrichment.ts";
 import { normalizeJob, urlIdentity } from "./identity.ts";
 import { SOURCE_DATA_LIMITS } from "../utils/http.ts";
@@ -14,8 +14,6 @@ interface Options {
   repository?: JobsRepository;
   publish?: (job: Job) => Promise<string>;
   seedFirst: boolean;
-  mechanicalEnabled?: boolean;
-  mechanicalSeedFirst?: boolean;
   maxNotifications: number;
   dryRun?: boolean;
   backfill?: BackfillWindow;
@@ -39,7 +37,7 @@ export async function runAggregation(sources: JobSource[], options: Options) {
 
 async function aggregate(sources: JobSource[], options: Options) {
   let failed = 0, delivered = 0, rejected = 0, matched = 0, selected = 0;
-  const categories: JobCategory[] = options.mechanicalEnabled || options.dryRun ? ["swe", "mechanical"] : ["swe"];
+  const categories = ["swe"] as const;
   const previews = new Map<string, Job>();
   if (options.backfill) log("info", "backfill_started", {
     days: options.backfill.days, from: new Date(options.backfill.from).toISOString(),
@@ -64,19 +62,15 @@ async function aggregate(sources: JobSource[], options: Options) {
     log("info", "source_fetched", { source: source.name, fetched: raw.length, requests: requestCounter.count, durationMs: Date.now() - started });
     const jobs: Job[] = [];
     let invalid = 0;
-    const mechanicalReasons: Record<string, number> = {};
     const sweReasons: Record<string, number> = {};
     for (const job of raw) {
       try {
         const candidate = normalizeJob(job);
-        if (categories.includes("mechanical")) {
-          const assessment = assessMechanical(candidate);
-          if (assessment !== "not_candidate") mechanicalReasons[assessment] = (mechanicalReasons[assessment] ?? 0) + 1;
-        }
         const category = classifyJob(candidate);
-        const sweReason = category === "mechanical" ? "mechanical" : assessSwe(candidate);
+        const reason = assessSwe(candidate);
+        const sweReason = category ? "matched" : reason === "matched" ? "discipline_evidence" : reason;
         sweReasons[sweReason] = (sweReasons[sweReason] ?? 0) + 1;
-        if (!category || !categories.includes(category)) continue;
+        if (category !== "swe") continue;
         // Extract the term before dropping description text. Only notification metadata
         // is persisted, including in the public bot-state branch on GitHub Actions.
         const normalized = normalizeJob({ ...candidate, category, startDate: extractStartDate(candidate) });
@@ -84,7 +78,6 @@ async function aggregate(sources: JobSource[], options: Options) {
         jobs.push(normalized);
       } catch { invalid++; }
     }
-    if (categories.includes("mechanical")) log("info", "mechanical_classification", { source: source.name, ...mechanicalReasons, candidates: Object.values(mechanicalReasons).reduce((sum, count) => sum + count, 0) });
     log("info", "swe_classification", { source: source.name, ...sweReasons, invalid });
     if (options.backfill) {
       const window = options.backfill;
@@ -112,7 +105,7 @@ async function aggregate(sources: JobSource[], options: Options) {
       // them reach the caller rather than converting them into a warning.
       for (const category of categories) {
         const group = jobs.filter(job => job.category === category);
-        const stats = options.repository!.ingest(category === "swe" ? source.name : "mechanical:" + source.name, group, category === "mechanical" ? options.mechanicalSeedFirst ?? options.seedFirst : options.seedFirst, options.backfill);
+        const stats = options.repository!.ingest(source.name, group, options.seedFirst, options.backfill);
         log("info", "source_complete", { source: source.name, category, fetched: raw.length, matched: group.length, invalid, ...stats });
       }
     }
@@ -125,12 +118,12 @@ async function aggregate(sources: JobSource[], options: Options) {
       log("info", "category_delivery_queue", { category, selected: pending.length, backfill: Boolean(options.backfill) });
       return pending;
     });
-    const failedCategories = new Set<JobCategory>();
+    const failedCategories = new Set<string>();
     selected = queue.length;
     log("info", "delivery_queue", { ...options.repository!.counts(), selected: queue.length, limit: options.maxNotifications, backfill: Boolean(options.backfill), backfillDays: options.backfill?.days });
     if (!queue.length) log("warn", "no_notifications", { reason: "No pending jobs; existing matches may be seeded or already sent. Use bounded backfill for recent seeded jobs, or local test:webhook to check Discord." });
     for (const item of queue) {
-      const category = item.job.category ?? "swe";
+      const category = "swe";
       if (failedCategories.has(category)) continue;
       let id: string;
       try {

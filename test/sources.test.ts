@@ -10,11 +10,10 @@ import { getText } from "../src/utils/http.ts";
 test("default watchlist has distinct employers and optional curated feeds are off", () => {
   const config = loadConfig({});
   assert.equal(config.simplifyEnabled, true);
-  assert.equal(config.boards.length, 17);
-  assert.equal(new Set(config.boards.map(b => b.provider + ":" + b.board)).size, 17);
-  assert.equal(config.boards.filter(b => b.mechanicalFocus).length, 5);
-  assert.equal(loadConfig({MECHANICAL_FIRST_RUN_MODE:'publish'}).mechanicalSeedFirst, false);
-  assert.equal(loadConfig({MECHANICAL_FIRST_RUN_MODE:'publish'}).seedFirst, true);
+  assert.equal(config.boards.length, 12);
+  assert.equal(new Set(config.boards.map(b => b.provider + ":" + b.board)).size, 12);
+  assert.equal(loadConfig({MECHANICAL_FIRST_RUN_MODE:'invalid', DISCORD_MECHANICAL_WEBHOOK_URL:'invalid'}).seedFirst, true);
+  assert.deepEqual(config.careers, ["ciena","rbc","nokia","sap","autodesk"]);
   assert.deepEqual(config.feeds, []);
   assert.equal(Object.keys(FEEDS).length, 3);
 });

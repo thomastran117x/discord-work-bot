@@ -23,8 +23,8 @@ test("preserves geography, seniority, discipline and evidence guardrails",()=>{
   for(const title of ["Senior Python Developer","Junior Software Developer III","SDET Intern","Intermediate Data Scientist","Junior Marketing Analyst","Junior Data Analyst","Junior QA Engineer","Mechanical Engineer II"]){
     assert.equal(classifyJob({...base,title,isNewGrad:true}),undefined,title);
   }
-  assert.equal(classifyJob({...base,title:"Mechanical Engineer",description:"1–3 years of experience"}),"mechanical");
-  assert.equal(classifyJob({...base,title:"Junior Test Engineer",description:"Mechanical engineering degree and test automation"}),"mechanical");
+  assert.equal(classifyJob({...base,title:"Mechanical Engineer",description:"1–3 years of experience"}),undefined);
+  assert.equal(classifyJob({...base,title:"Junior Test Engineer",description:"Mechanical engineering degree and test automation"}),undefined);
   assert.equal(classifyJob({...base,title:"Software Engineer II",isNewGrad:true}),undefined);
   assert.equal(classifyJob({...base,title:"Software Engineer II",description:"1–3 years of relevant experience and 5 years of programming experience"}),undefined);
   assert.equal(classifyJob({...base,title:"Junior Software Engineer",description:"4+ years of experience required"}),undefined);
@@ -50,4 +50,24 @@ test("broadened SWE discovery retains 30-day boundaries, delivery cap and dedup"
     assert.equal(db.counts().seeded,1);
     assert.equal((await runAggregation([source],options)).delivered,0);
   }finally{db.close();}
+});
+
+test("retired mechanical records remain stored but never enter SWE delivery", async () => {
+  const db = new JobsRepository(":memory:");
+  const now = Date.parse("2026-11-18T04:00:00Z");
+  const mechanical: Job = {...base, externalId:"old-mech", url:"https://example.com/old-mech", title:"Junior Mechanical Engineer", category:"mechanical", postedAt:new Date(now-86400000).toISOString()};
+  const legacySwe: Job = {...base, title:"Junior Software Engineer", postedAt:mechanical.postedAt};
+  const source = {name:"example", async fetchJobs(){return [mechanical, legacySwe];}};
+  const delivered: string[] = [];
+  try {
+    db.ingest("mechanical:example", [mechanical], false);
+    db.ingest("example", [legacySwe], false);
+    const options = {repository:db, seedFirst:false, maxNotifications:10, publish:async(job:Job)=>{delivered.push(job.externalId);return "42";}};
+    assert.equal((await runAggregation([source], {...options,dryRun:true})).matched,1);
+    assert.equal((await runAggregation([source], {...options,backfill:backfillWindow(7,now)})).delivered,1);
+    assert.equal((await runAggregation([source],options)).delivered,0);
+    assert.deepEqual(delivered,["1"]);
+    assert.equal(db.pending(10,undefined,"mechanical").length,1);
+    assert.equal(db.counts().pending,0);
+  } finally {db.close();}
 });

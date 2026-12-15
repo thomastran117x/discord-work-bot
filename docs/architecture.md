@@ -2,7 +2,7 @@
 
 [Back to README](../README.md)
 
-The application is a modular Node.js 24/TypeScript service with native fetch, node:sqlite and the Node test runner. It runs as a one-shot process on Railway cron or manual GitHub Actions, or as a long-running local/Docker service. The optional /ask service is a separate native Node HTTP server running continuously on Railway. No Discord gateway connection is needed.
+The application is a modular Node.js 24/TypeScript service with native fetch, node:sqlite and the Node test runner. It runs as a one-shot process on Railway cron or manual GitHub Actions, or as a long-running local/Docker service. No Discord gateway connection is needed.
 
 ## Data flow
 
@@ -28,7 +28,6 @@ The webhook-test mode skips this pipeline entirely and sends one fictional sampl
 | Path | Responsibility |
 | --- | --- |
 | `src/index.ts` | CLI modes, configuration assembly, scheduler and graceful shutdown |
-| `src/interactions/` | Always-running HTTP endpoint, signature validation and deferred /ask replies |
 | `src/config.ts` | Environment parsing and source configuration validation |
 | `src/models/job.ts` | Normalized job, board and source contracts |
 | `src/sources/` | SimplifyJobs, public ATS, curated and career-site adapters |
@@ -91,10 +90,6 @@ Railway and manual Actions acquire the same exclusive Git ref lock before restor
 
 Future improvements may include reliable employer interfaces with permission, bilingual matching, richer source-level health diagnostics, closure detection and static type checking.
 
-## Interactive search service
+## Legacy state compatibility
 
-The separate Railway ask-service exposes GET /health and signed POST /interactions on PORT. It defers Discord commands immediately and reads the public jobs.json index with a one-minute cache and coalesced requests. It has no database access, Git write credential, poller webhook or Discord gateway connection. See [deployment](ask.md).
-
-### Discipline-aware delivery
-
-Classification adds a category field to the existing job payload. Legacy records are SWE. Identity remains global (one job, one stream); explicit software titles take precedence and ambiguous mechanical-adjacent titles require degree evidence. Seeding and pending queues are isolated per category; a delivery failure stops only that stream. The optional mechanical webhook never falls back to the SWE destination. The shared database, lock, backfill and rate-limit policy remain in place; the search snapshot retains its version and adds category metadata.
+Historical mechanical records and source identities remain in SQLite for continuity. Only SWE records (including older records without a category) enter the active delivery queue and metrics. The state writer no longer publishes a search index; existing Git history is not rewritten.

@@ -111,16 +111,17 @@ export class JobsRepository {
     const counts = { pending: 0, seeded: 0, sent: 0, rejected: 0 };
     for (const row of this.db.prepare(`
       SELECT state, COUNT(*) AS count FROM jobs
-      WHERE NOT EXISTS (SELECT 1 FROM delivery_rejections WHERE job_id=jobs.id)
+      WHERE COALESCE(json_extract(payload,'$.category'),'swe') = 'swe'
+      AND NOT EXISTS (SELECT 1 FROM delivery_rejections WHERE job_id=jobs.id)
       GROUP BY state
     `).all()) {
       counts[String(row.state) as keyof typeof counts] = Number(row.count);
     }
-    counts.rejected = Number(this.db.prepare("SELECT COUNT(*) AS count FROM delivery_rejections").get()!.count);
+    counts.rejected = Number(this.db.prepare("SELECT COUNT(*) AS count FROM delivery_rejections JOIN jobs ON jobs.id=delivery_rejections.job_id WHERE COALESCE(json_extract(payload,'$.category'),'swe') = 'swe'").get()!.count);
     return counts;
   }
 
-  pending(limit: number, backfill?: BackfillWindow, category?: JobCategory): PendingJob[] {
+  pending(limit: number, backfill?: BackfillWindow, category: JobCategory = "swe"): PendingJob[] {
     // Existing pending jobs outside a backfill window remain queued for
     // normal polling. SQL narrows the queue before applying the delivery cap.
     const dateFilter = backfill ? `AND julianday(json_extract(payload,'$.postedAt'))

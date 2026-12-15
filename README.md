@@ -4,16 +4,15 @@
 ![Node.js](https://img.shields.io/badge/Node.js-24-339933)
 ![License](https://img.shields.io/github/license/thomastran117/discord-work-bot)
 
-A lightweight job aggregator that finds Canadian new-grad and early-career software and mechanical engineering opportunities and posts them to separate Discord channels. Runs every two hours as a Railway cron job, with manual polling/backfill in GitHub Actions and no dedicated database.
+A lightweight job aggregator that finds Canadian new-grad and early-career software engineering opportunities and posts them to Discord. Runs every two hours as a Railway cron job, with manual polling/backfill in GitHub Actions and no dedicated database.
 
 ## Features
 
-- 18 existing sources plus seven mechanical-focused employer boards, including SimplifyJobs and direct employer career boards.
-- Canadian location and early-career discipline filtering (SWE and optional mechanical).
+- 18 default sources, including SimplifyJobs and direct employer career boards.
+- Canadian location and early-career software-role filtering.
 - Clickable Discord job cards with employer, title, location and source.
 - Persistent SQLite deduplication, rate-limit-aware source retries and retryable notification delivery.
 - Scheduled or manual polling, and bounded 1–60 day backfill.
-- Optional Discord `/ask` command with structured filters and typo-tolerant company/location search.
 
 ## Quick start
 
@@ -26,15 +25,11 @@ A lightweight job aggregator that finds Canadian new-grad and early-career softw
 
 ### GitHub Actions (manual fallback)
 
-Add `DISCORD_WEBHOOK_URL` as a repository Actions secret. To enable the mechanical feed, also set `DISCORD_MECHANICAL_WEBHOOK_URL` in Actions secrets and the Railway poller variables. Under **Actions → Canadian new-grad job bot → Run workflow**, select `poll` or `backfill` (1–60 days, default 7). Both execution hosts share the existing state and an exclusive lock. Do not run legacy workflow revisions that bypass the lock.
+Add `DISCORD_WEBHOOK_URL` as a repository Actions secret. Under **Actions → Canadian new-grad job bot → Run workflow**, select `poll` or `backfill` (1–60 days, default 7). Both execution hosts share the existing state and an exclusive lock. Do not run legacy workflow revisions that bypass the lock.
 
-First normal polls seed existing listings per source and discipline by default; subsequent polls send new jobs. Backfill queues recent dated postings not previously sent. To initialize newly enabled mechanical sources without silently seeding current postings, optionally set `MECHANICAL_FIRST_RUN_MODE=publish` before their first normal poll (bounded by the existing notification cap).
+First normal polls seed existing listings per source by default; subsequent polls send new jobs. Backfill queues recent dated postings not previously sent.
 
 > In a public repository, the `bot-state` branch and workflow logs are public. Never commit secrets or delete the state branch.
-
-### Interactive search (optional)
-
-Deploy a second, always-running Railway service for the Discord interaction endpoint and register `/ask` in your server. The scheduled poller runs on Railway; queries read the same public, bounded job index without polling sources. See [the setup guide](docs/ask.md).
 
 ### Local development
 
@@ -49,6 +44,10 @@ npm run preview
 ~~~
 
 On PowerShell, use `Copy-Item .env.example .env` instead of `cp`. Set `DISCORD_WEBHOOK_URL` in `.env` before running `npm run test:webhook` or `npm start`.
+
+## Scope and retired features
+
+The project now exclusively maintains the Canadian early-career SWE aggregation pipeline. The mechanical feed and `/ask` query service are retired. Existing job history is preserved; see [retirement steps](docs/operations.md#retired-features) for deployment cleanup.
 
 ## Documentation
 
