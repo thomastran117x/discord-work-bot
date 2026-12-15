@@ -4,7 +4,8 @@ import { classifyJob, assessMechanical, assessSwe } from "./classifier.ts";
 import { extractStartDate } from "./enrichment.ts";
 import { normalizeJob, urlIdentity } from "./identity.ts";
 import { SOURCE_DATA_LIMITS } from "../utils/http.ts";
-import { log } from "../utils/logger.ts";
+import { randomUUID } from "node:crypto";
+import { log, withLogContext } from "../utils/logger.ts";
 import { PermanentDeliveryError } from "./delivery.ts";
 import { postedTime } from "./backfill.ts";
 import type { BackfillWindow } from "./backfill.ts";
@@ -21,6 +22,22 @@ interface Options {
 }
 
 export async function runAggregation(sources: JobSource[], options: Options) {
+  return withLogContext({ runId: randomUUID(), mode: options.dryRun ? "preview" : options.backfill ? "backfill" : "poll" }, async () => {
+    const started = Date.now();
+    log("info", "poll_started", { sources: sources.length });
+    try {
+      const result = await aggregate(sources, options);
+      log(result.deliveryFailed || result.failed === sources.length ? "error" : result.failed ? "warn" : "info",
+        "poll_finished", { ...result, sources: sources.length, durationMs: Date.now() - started });
+      return result;
+    } catch (error) {
+      log("error", "poll_aborted", { durationMs: Date.now() - started });
+      throw error;
+    }
+  });
+}
+
+async function aggregate(sources: JobSource[], options: Options) {
   let failed = 0, delivered = 0, rejected = 0, matched = 0, selected = 0;
   const categories: JobCategory[] = options.mechanicalEnabled || options.dryRun ? ["swe", "mechanical"] : ["swe"];
   const previews = new Map<string, Job>();
@@ -31,16 +48,20 @@ export async function runAggregation(sources: JobSource[], options: Options) {
   // Sequential reads keep load low; a failed source does not block others.
   for (const source of sources) {
     let raw: Job[];
+    const started = Date.now();
+    const requestCounter = { count: 0 };
+    log("info", "source_started", { source: source.name });
     try {
-      raw = await source.fetchJobs();
+      raw = await withLogContext({ source: source.name, requestCounter }, () => source.fetchJobs());
       if (!Array.isArray(raw) || raw.length > SOURCE_DATA_LIMITS.jobs)
         throw new Error("Source returned too many jobs");
     } catch (error) {
       failed++;
-      log("warn", "source_failed", { source: source.name, error: error instanceof Error ? error.message : "Unknown error" });
+      log("warn", "source_failed", { source: source.name, durationMs: Date.now() - started, requests: requestCounter.count, error: error instanceof Error ? error.message : "Unknown error" });
       continue;
     }
 
+    log("info", "source_fetched", { source: source.name, fetched: raw.length, requests: requestCounter.count, durationMs: Date.now() - started });
     const jobs: Job[] = [];
     let invalid = 0;
     const mechanicalReasons: Record<string, number> = {};
