@@ -16,7 +16,7 @@ async function prefix(response: Response): Promise<string> {
       remaining -= chunk.byteLength;
     }
   } catch { /* Headers are still useful if the error body cannot be read. */ }
-  finally { await reader.cancel().catch(() => {}); }
+  finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
   return text + decoder.decode();
 }
 
@@ -27,7 +27,7 @@ function safeHeader(headers: Headers, name: string, pattern: RegExp): string | u
 
 export async function inspectHttpResponse(response: Response, expectJson: boolean) {
   const h = response.headers;
-  const contentType = safeHeader(h, "content-type", /^[\w.+-]+\/[\w.+-]+/)?.split(";")[0].toLowerCase();
+  const contentType = safeHeader(h, "content-type", /^[\w.+-]+\/[\w.+-]+(?:\s*;|$)/)?.split(";")[0].trim().toLowerCase();
   const cfRay = safeHeader(h, "cf-ray", /^[a-f0-9]+(?:-[a-z]{3})?$/i);
   const cfMitigated = h.get("cf-mitigated")?.trim().toLowerCase() === "challenge" ? "challenge" : undefined;
   const cfErrorType = safeHeader(h, "cf-error-type", /^\d{3,5}$/);
