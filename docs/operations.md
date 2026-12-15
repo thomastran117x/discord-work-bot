@@ -121,6 +121,29 @@ All configured sources share one read-only HTTP client. Requests must use HTTPS 
 
 An active host cooldown prevents new requests to that host, even across employer boards sharing it. Production cooldowns are saved as hostnames and expiry timestamps in SQLite and restored on later hosted runs. Local preview reads saved cooldowns if a database is available but does not persist new observations; do not repeatedly run previews to probe a throttled provider. Workday has a four-minute per-employer deadline, and Oracle/SmartRecruiters two minutes; deadline cancellation stops both HTTP requests and retry sleeps. These are conservative local limits, not a claim that providers allow this traffic. Disable persistently blocked sources rather than using alternate endpoints or attempting to circumvent restrictions.
 
+### Structured HTTP diagnostics
+
+Each application log is JSON with service, schemaVersion, level, time and event. Poll events carry runId and mode; source HTTP events also carry source, requestId (shared across retries), sourceRequestNumber (actual network attempt count within the source), method, endpoint category, host, status, attempt and durationMs. Filter Railway logs by event or runId. The existing shell-wrapper output and GitHub workflow annotations remain plain text.
+
+- source_http_response: status and diagnostic classification, confidence, evidence, allowlisted Cloudflare headers, MIME type and parsed Retry-After milliseconds.
+- source_http_network_error / source_http_body_error: transport or response-read failure.
+- source_http_retry / source_http_deferred / source_http_cooldown: retry and suppression decisions.
+- poll_started / poll_finished / poll_aborted and source_started / source_fetched / source_failed: lifecycle, counts and duration.
+
+| Classification | Meaning |
+| --- | --- |
+| cloudflare_challenge | cf-mitigated: challenge; confirmed challenge, underlying rule unknown |
+| suspected_cloudflare_challenge | Challenge-specific markers in a bounded response prefix |
+| cloudflare_rate_limit | Cloudflare evidence plus error 1015 or rate-limit marker |
+| rate_limit_likely | HTTP 429 with Retry-After; not definitive attribution |
+| rate_limit_unknown | HTTP 429 without stronger evidence |
+| access_denied | HTTP 403 without challenge evidence |
+| unexpected_html | HTML returned for a JSON endpoint without challenge evidence |
+
+Confirmed or suspected challenges stop immediately and persist a host cooldown of at least 30 minutes, or longer if Retry-After requests it. Other 429s retain the existing retry policy. No automatic bypass is attempted. A CF-Ray or Server header alone does not establish a challenge. The diagnostic reader inspects at most 8 KiB of a failed or unexpected response, logs only derived evidence, and never logs raw bodies, cookies, full URLs, query strings or search payloads. The prefix can miss markers, so unknown classifications are intentional.
+
+On the next ordinary Railway poll, filter source_http_response for workday_search. Compare sourceRequestNumber, status, classification, cfRay and retryAfterMs. A challenge on request 1 establishes that the current source had not made a preceding request in this run, not that the provider never saw other traffic. If challenges persist, disable the affected source and seek an authorised feed. Do not repeatedly probe a blocked provider. See [Cloudflare challenge response detection](https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/detect-response/) and [error 1015](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/error-1015/).
+
 ## State and recovery
 
 Both hosted runners are ephemeral. The shared wrapper creates a temporary Git repository, acquires the exclusive `bot-state-lock` branch, restores `jobs.db` from `bot-state`, runs the one-shot bot, saves a SQLite backup and the search index, then releases the lock. The original state branch is reused; no migration or reset is required. The wrapper saves after ordinary poll failures and skips unchanged snapshots. GitHub Actions uses its built-in contents-write token; Railway uses the scoped service secret. The poll subprocess does not inherit GH_TOKEN.
