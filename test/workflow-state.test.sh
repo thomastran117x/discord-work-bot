@@ -25,7 +25,10 @@ bash "$root/scripts/workflow-state.sh" save
 first="$(git ls-remote origin refs/heads/bot-state | cut -f1)"
 [[ -n "$first" ]]
 git fetch origin refs/heads/bot-state
-git show FETCH_HEAD:jobs.json | python3 -c 'import sys,json; x=json.load(sys.stdin); assert x["version"] == 1 and x["jobs"][0]["company"] == "RBC" and "state" not in x["jobs"][0]'
+git cat-file -e FETCH_HEAD:jobs.db
+if git cat-file -e FETCH_HEAD:jobs.json 2>/dev/null; then
+  echo "Retired search index must not be published" >&2; exit 1
+fi
 
 # Simulate a fresh hosted runner, then mark one job delivered.
 export DATABASE_PATH="$temp/second/jobs.db"

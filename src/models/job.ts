@@ -1,3 +1,4 @@
+// Historical persisted records may still contain the retired mechanical category.
 export type JobCategory = "swe" | "mechanical";
 
 export interface Job {
@@ -26,5 +27,4 @@ export interface BoardConfig {
   company: string;
   board: string;
   region?: "global" | "eu";
-  mechanicalFocus?: boolean;
 }

@@ -1,6 +1,6 @@
 import type { Job } from "../models/job.ts";
 import { SourceHttpClient, SourceHttpError, record, rows, str, plain, iso } from "../utils/http.ts";
-import { isMechanicalCandidate, hasMechanicalEarlyTitle, isSweCandidateTitle } from "../services/classifier.ts";
+import { isSweCandidateTitle } from "../services/classifier.ts";
 import { log } from "../utils/logger.ts";
 
 interface SmartRecruitersBoard {
@@ -38,18 +38,17 @@ function jobUrl(board: SmartRecruitersBoard, id: string, title: string): string 
   const slug = encodeURIComponent(board.tenant);
   return JOBS + slug + "/" + id + "-" + titleSlug(title);
 }
-function isExcluded(row: Record<string, unknown>, mechanicalEnabled = false): boolean {
+function isExcluded(row: Record<string, unknown>): boolean {
   const type = record(row.typeOfEmployment);
   const experience = record(row.experienceLevel);
   return internship.test(str(type.label)) || /(?:intern|temporary|part_time|contract)/i.test(str(type.id)) ||
     excluded.test(str(row.name)) ||
     /^(?:director|executive|not_applicable_senior)$/i.test(str(experience.id)) ||
     /\b(?:director|executive)\b/i.test(str(experience.label)) ||
-    ((midLevel.test(str(experience.id)) || /\b(?:mid[- ]senior|senior)\b/i.test(str(experience.label))) &&
-      !(mechanicalEnabled && isMechanicalCandidate(str(row.name)) && hasMechanicalEarlyTitle(str(row.name))));
+    (midLevel.test(str(experience.id)) || /\b(?:mid[- ]senior|senior)\b/i.test(str(experience.label)));
 }
 
-export function parseSmartRecruitersPage(board: SmartRecruitersBoard, payload: unknown, mechanicalEnabled = false): { total: number; scanned: number; jobs: Job[] } {
+export function parseSmartRecruitersPage(board: SmartRecruitersBoard, payload: unknown): { total: number; scanned: number; jobs: Job[] } {
   const root = record(payload);
   if (typeof root.totalFound !== "number" || !Number.isSafeInteger(root.totalFound) || root.totalFound < 0)
     throw new Error("Unexpected SmartRecruiters total");
@@ -59,7 +58,7 @@ export function parseSmartRecruitersPage(board: SmartRecruitersBoard, payload: u
     const id = identifier(row.id), title = str(row.name);
     if (!id || !title) throw new Error("Unexpected SmartRecruiters posting shape");
     const location = countryLocation(row.location);
-    if (!location || row.active === false || isExcluded(row, mechanicalEnabled) || !(technical.test(title) || isSweCandidateTitle(title) || (mechanicalEnabled && isMechanicalCandidate(title)))) continue;
+    if (!location || row.active === false || isExcluded(row) || !(technical.test(title) || isSweCandidateTitle(title))) continue;
     const level = record(row.experienceLevel);
     jobs.push({
       source: "smartrecruiters:" + board.id, externalId: id, company: board.company, title,
@@ -72,11 +71,11 @@ export function parseSmartRecruitersPage(board: SmartRecruitersBoard, payload: u
   return { total: root.totalFound, scanned: postings.length, jobs };
 }
 
-export function enrichSmartRecruiters(board: SmartRecruitersBoard, job: Job, payload: unknown, mechanicalEnabled = false): Job | undefined {
+export function enrichSmartRecruiters(board: SmartRecruitersBoard, job: Job, payload: unknown): Job | undefined {
   const row = record(payload);
   const title = str(row.name);
   if (identifier(row.id) !== job.externalId || !title) throw new Error("Unexpected SmartRecruiters detail shape");
-  if (row.active === false || isExcluded(row, mechanicalEnabled)) return undefined;
+  if (row.active === false || isExcluded(row)) return undefined;
   const location = countryLocation(row.location);
   if (!location) return undefined;
   const sections = record(record(row.jobAd).sections);
@@ -92,12 +91,10 @@ export function enrichSmartRecruiters(board: SmartRecruitersBoard, job: Job, pay
     postedAt: iso(row.releasedDate) || job.postedAt};
 }
 
-export async function fetchSmartRecruiters(board: SmartRecruitersBoard, http = new SourceHttpClient(), signal?: AbortSignal, mechanicalEnabled = false): Promise<Job[]> {
+export async function fetchSmartRecruiters(board: SmartRecruitersBoard, http = new SourceHttpClient(), signal?: AbortSignal): Promise<Job[]> {
   const endpoint = API + encodeURIComponent(board.tenant) + "/postings";
   const seen = new Map<string, Job>();
-  // Preserve the unfiltered pass for SWE and use documented q filters to
-  // reach mechanical listings behind the general pagination cap.
-  const queries = mechanicalEnabled && board.id !== "sap" ? ["", "mechanical", "mécanique", "manufacturing", "mechatronics", "EIT", "graduate"] : [""];
+  const queries = [""];
   for (const query of queries) {
     let offset = 0, candidates = 0, total = 0;
     const pageLimit = query ? 3 : maxPages;
@@ -107,7 +104,7 @@ export async function fetchSmartRecruiters(board: SmartRecruitersBoard, http = n
       url.searchParams.set("limit", String(pageSize));
       url.searchParams.set("offset", String(offset));
       if (query) url.searchParams.set("q", query);
-      const result = parseSmartRecruitersPage(board, await http.getJson(url.toString(), signal), mechanicalEnabled);
+      const result = parseSmartRecruitersPage(board, await http.getJson(url.toString(), signal));
       total = result.total;
       candidates += result.jobs.length;
       for (const job of result.jobs) seen.set(job.externalId, job);
@@ -119,15 +116,9 @@ export async function fetchSmartRecruiters(board: SmartRecruitersBoard, http = n
     log("info", "career_search_complete", {source: board.id, query: query || "all", total, scanned: offset, candidates});
   }
   const candidates = [...seen.values()];
-  const priority = (job: Job) => Number(!(job.isNewGrad || early.test(job.title) ||
-    (mechanicalEnabled && isMechanicalCandidate(job.title) && hasMechanicalEarlyTitle(job.title))));
+  const priority = (job: Job) => Number(!(job.isNewGrad || early.test(job.title)));
   candidates.sort((a, b) => priority(a) - priority(b));
-  const mechanical = mechanicalEnabled ? candidates.filter(job => isMechanicalCandidate(job.title)) : [];
-  const other = candidates.filter(job => !mechanical.includes(job));
-  // Keep room for both streams without increasing the detail-request budget.
-  const selected = [...other.slice(0, mechanical.length ? Math.ceil(maxDetails / 2) : maxDetails),
-    ...mechanical.slice(0, other.length ? Math.floor(maxDetails / 2) : maxDetails)];
-  for (const job of candidates) if (selected.length < maxDetails && !selected.includes(job)) selected.push(job);
+  const selected = candidates.slice(0, maxDetails);
   if (candidates.length > maxDetails)
     log("warn", "career_detail_capped", {source: board.id, candidates: candidates.length, limit: maxDetails});
   const jobs: Job[] = [];
@@ -135,7 +126,7 @@ export async function fetchSmartRecruiters(board: SmartRecruitersBoard, http = n
     try {
       // Construct the detail URL from the validated ID, never fetch an
       // upstream-provided ref/applyUrl or follow external redirects.
-      const result = enrichSmartRecruiters(board, job, await http.getJson(endpoint + "/" + job.externalId, signal), mechanicalEnabled);
+      const result = enrichSmartRecruiters(board, job, await http.getJson(endpoint + "/" + job.externalId, signal));
       if (result) jobs.push(result);
     } catch (error) {
       if (error instanceof SourceHttpError && error.status === 404) continue;

@@ -32,7 +32,6 @@ jobs:
       contents: write
     env:
       FIRST_RUN_MODE: ${{ vars.FIRST_RUN_MODE || 'seed' }}
-      MECHANICAL_FIRST_RUN_MODE: ${{ vars.MECHANICAL_FIRST_RUN_MODE }}
       MAX_NOTIFICATIONS_PER_RUN: ${{ vars.MAX_NOTIFICATIONS_PER_RUN || '25' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,7 +45,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          DISCORD_MECHANICAL_WEBHOOK_URL: ${{ secrets.DISCORD_MECHANICAL_WEBHOOK_URL }}
           RUN_MODE: ${{ inputs.mode }}
           BACKFILL_DAYS: ${{ inputs.backfill_days }}
         run: bash scripts/run-job.sh "$RUN_MODE" "${BACKFILL_DAYS:-7}"
