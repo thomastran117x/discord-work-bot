@@ -194,7 +194,13 @@ export class SourceHttpClient {
       const diagnostic = await inspectHttpResponse(response, accept === "application/json");
       const status = response.status;
       const header = response.headers.get("retry-after");
-      const evidence = { ...details, ...diagnostic, retryAfterMs: retryAfterMs(header, this.now()) };
+      const parsedRetryAfter = retryAfterMs(header, this.now());
+      if (diagnostic.classification === "rate_limit_likely" && parsedRetryAfter === undefined) {
+        diagnostic.classification = "rate_limit_unknown";
+        diagnostic.confidence = "unknown";
+        diagnostic.evidence = "http_429";
+      }
+      const evidence = { ...details, ...diagnostic, retryAfterMs: parsedRetryAfter };
       this.event("source_http_response", { ...evidence, host, status, attempt: attempt + 1, durationMs: this.now() - started },
         diagnostic.classification === "ok" ? "info" : "warn");
       if (diagnostic.classification === "cloudflare_challenge" || diagnostic.classification === "suspected_cloudflare_challenge" || diagnostic.classification === "access_denied" && diagnostic.cfErrorType === "1020") {
@@ -204,7 +210,6 @@ export class SourceHttpClient {
       }
       if (diagnostic.classification === "unexpected_html") throw new SourceHttpError("Invalid source response body", status);
       if (response.status >= 300 && response.status < 400) {
-        await response.body?.cancel().catch(() => {});
         throw new SourceHttpError("Source redirects are not allowed", response.status);
       }
       if (response.ok) {
@@ -213,8 +218,8 @@ export class SourceHttpClient {
           this.checkDeadline(signal);
           if (error instanceof SourceHttpError) throw error;
           // Invalid JSON/schema is not a transient network error.
-          if (!isTransient(error)) throw new SourceHttpError("Invalid source response body");
           this.event("source_http_body_error", { ...details, host, status, attempt: attempt + 1 });
+          if (!isTransient(error)) throw new SourceHttpError("Invalid source response body");
           await this.retry(host, attempt, undefined, null, signal, details);
           continue;
         }
